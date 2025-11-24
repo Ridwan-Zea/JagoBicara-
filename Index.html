@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JagoBicara - English Conversation Practice</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Phosphor Icons (for better icons) -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f7f9;
+        }
+        /* Custom scrollbar for chat history */
+        #chat-history::-webkit-scrollbar {
+            width: 8px;
+        }
+        #chat-history::-webkit-scrollbar-thumb {
+            background-color: #cbd5e1; /* slate-300 */
+            border-radius: 4px;
+        }
+        /* Style for the button when playing audio */
+        .playing-audio {
+            background-color: #dc2626 !important; /* bg-red-600 */
+            border-color: #dc2626 !important;
+            color: white !important;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+
+    <div class="w-full max-w-lg bg-white shadow-2xl rounded-xl overflow-hidden flex flex-col h-[90vh]">
+        
+        <!-- Header -->
+        <header class="p-4 bg-indigo-600 text-white shadow-md">
+            <h1 class="text-2xl font-bold flex items-center">
+                <i class="ph ph-chats text-3xl mr-2"></i> JagoBicara
+            </h1>
+            <p class="text-sm opacity-90">Latih kemampuan berbicara &amp; tata bahasa Inggris Anda.</p>
+        </header>
+
+        <!-- Conversation History Area -->
+        <main id="chat-history" class="flex-grow p-4 space-y-4 overflow-y-auto">
+            <!-- Loading Indicator -->
+            <div id="loading-indicator" class="hidden text-center p-4">
+                <i class="ph ph-spinner-gap text-3xl text-indigo-500 animate-spin"></i>
+                <p class="text-gray-500 mt-2">AI sedang berpikir/membuat audio...</p>
+            </div>
+            <!-- System Initial Message -->
+            <div class="flex justify-start">
+                <div class="bg-indigo-100 p-3 rounded-xl rounded-tl-none shadow max-w-xs md:max-w-md text-gray-800">
+                    <p class="font-semibold text-indigo-700">AI Tutor</p>
+                    <p>Selamat datang! Saya adalah Tutor Bahasa Inggris pribadi Anda. Ketik topik yang ingin Anda diskusikan (misalnya: "Travel ke Jepang" atau "Wawancara kerja") di bawah, lalu klik 'Mulai Percakapan'.</p>
+                </div>
+            </div>
+        </main>
+
+        <!-- Input and Control Area -->
+        <div class="p-4 border-t border-gray-200 bg-gray-50">
+            <!-- Correction/Feedback Display -->
+            <div id="feedback-display" class="p-3 mb-3 bg-yellow-100 border border-yellow-300 text-sm text-yellow-800 rounded-lg hidden">
+                <!-- Feedback content will be inserted here -->
+            </div>
+
+            <!-- Initial Topic Input / User Chat Input -->
+            <div id="input-area" class="flex flex-col space-y-3">
+                <input type="text" id="user-input" placeholder="Ketik topik atau respons Anda di sini..."
+                       class="w-full p-3 border border-gray-300 rounded-lg focus:ring-indigo-500 focus:border-indigo-500 transition duration-150">
+                
+                <div class="flex justify-between items-center space-x-2">
+                    <button id="start-button" onclick="startConversation()"
+                            class="flex-grow bg-green-500 hover:bg-green-600 text-white font-semibold py-3 px-4 rounded-lg transition duration-200 shadow-md flex items-center justify-center">
+                        <i class="ph ph-mic-fill mr-2"></i> Mulai Percakapan / Kirim Respons
+                    </button>
+                    <button id="play-button" onclick="playAIAudio(currentAudioData)" disabled
+                            class="p-3 bg-indigo-500 hover:bg-indigo-600 text-white rounded-lg transition duration-200 shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
+                            title="Putar Audio Respon AI Terakhir">
+                        <i class="ph ph-volume-up text-xl"></i>
+                    </button>
+                </div>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        // --- API & Auth Configuration (Canvas Environment Variables) ---
+        const API_KEY = ""; // Managed by the environment
+        const GENERATIVE_MODEL = "gemini-2.5-flash-preview-09-2025";
+        const TTS_MODEL = "gemini-2.5-flash-preview-tts";
+        
+        // --- State Variables ---
+        let chatHistory = [];
+        let conversationStarted = false;
+        let currentAudioData = null;
+        let isAudioPlaying = false;
+
+        // --- UI Elements ---
+        const chatHistoryEl = document.getElementById('chat-history');
+        const userInputEl = document.getElementById('user-input');
+        const startButton = document.getElementById('start-button');
+        const playButton = document.getElementById('play-button');
+        const loadingIndicator = document.getElementById('loading-indicator');
+        const feedbackDisplay = document.getElementById('feedback-display');
+
+        // --- Utility Functions ---
+
+        /** Converts a Base64 string to an ArrayBuffer. */
+        function base64ToArrayBuffer(base64) {
+            const binaryString = window.atob(base64);
+            const len = binaryString.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+                bytes[i] = binaryString.charCodeAt(i);
+            }
+            return bytes.buffer;
+        }
+
+        /** Converts PCM 16-bit data into a WAV Blob. */
+        function pcmToWav(pcm16, sampleRate) {
+            const numChannels = 1;
+            const bytesPerSample = 2; // 16-bit PCM
+
+            const buffer = new ArrayBuffer(44 + pcm16.length * bytesPerSample);
+            const view = new DataView(buffer);
+
+            /* RIFF identifier */
+            writeString(view, 0, 'RIFF');
+            /* file length */
+            view.setUint32(4, 36 + pcm16.length * bytesPerSample, true);
+            /* RIFF type */
+            writeString(view, 8, 'WAVE');
+            /* format chunk identifier */
+            writeString(view, 12, 'fmt ');
+            /* format chunk length */
+            view.setUint32(16, 16, true);
+            /* sample format (1 - PCM) */
+            view.setUint16(20, 1, true);
+            /* channel count */
+            view.setUint16(22, numChannels, true);
+            /* sample rate */
+            view.setUint32(24, sampleRate, true);
+            /* byte rate (sample rate * block align) */
+            view.setUint32(28, sampleRate * numChannels * bytesPerSample, true);
+            /* block align (channels * bytes per sample) */
+            view.setUint16(32, numChannels * bytesPerSample, true);
+            /* bits per sample */
+            view.setUint16(34, bytesPerSample * 8, true);
+            /* data chunk identifier */
+            writeString(view, 36, 'data');
+            /* data chunk length */
+            view.setUint32(40, pcm16.length * bytesPerSample, true);
+
+            // Write PCM data
+            let offset = 44;
+            for (let i = 0; i < pcm16.length; i++, offset += bytesPerSample) {
+                view.setInt16(offset, pcm16[i], true);
+            }
+
+            return new Blob([view], { type: 'audio/wav' });
+
+            function writeString(view, offset, string) {
+                for (let i = 0; i < string.length; i++) {
+                    view.setUint8(offset + i, string.charCodeAt(i));
+                }
+            }
+        }
+
+        /** Plays the AI's audio response. */
+        function playAIAudio(audioData) {
+            if (!audioData || isAudioPlaying) return;
+
+            // 1. Decode metadata (sample rate)
+            const mimeTypeMatch = audioData.mimeType.match(/rate=(\d+)/);
+            if (!mimeTypeMatch) {
+                console.error("Could not determine sample rate from MIME type:", audioData.mimeType);
+                return;
+            }
+            const sampleRate = parseInt(mimeTypeMatch[1], 10);
+            
+            // 2. Convert base64 to PCM ArrayBuffer
+            const pcmDataBuffer = base64ToArrayBuffer(audioData.data);
+            
+            // 3. Convert PCM 16-bit data to WAV format
+            const pcm16 = new Int16Array(pcmDataBuffer);
+            const wavBlob = pcmToWav(pcm16, sampleRate);
+            
+            // 4. Create and play the Audio object
+            const audioUrl = URL.createObjectURL(wavBlob);
+            const audio = new Audio(audioUrl);
+
+            isAudioPlaying = true;
+            playButton.classList.add('playing-audio');
+            
+            audio.onended = () => {
+                isAudioPlaying = false;
+                playButton.classList.remove('playing-audio');
+                URL.revokeObjectURL(audioUrl);
+            };
+
+            audio.onerror = (e) => {
+                console.error("Audio playback error:", e);
+                isAudioPlaying = false;
+                playButton.classList.remove('playing-audio');
+                URL.revokeObjectURL(audioUrl);
+            };
+
+            audio.play().catch(e => {
+                console.error("Failed to play audio:", e);
+                isAudioPlaying = false;
+                playButton.classList.remove('playing-audio');
+            });
+        }
+
+        /** Adds a message to the chat history UI. */
+        function addMessage(role, text, isCorrection = false) {
+            const isUser = role === 'user';
+            const messageClass = isUser ? 'justify-end' : 'justify-start';
+            const bubbleClass = isUser 
+                ? 'bg-blue-500 text-white rounded-br-none' 
+                : 'bg-indigo-100 text-gray-800 rounded-tl-none';
+            const name = isUser ? 'Anda' : 'AI Tutor';
+            const nameClass = isUser ? 'font-semibold text-white' : 'font-semibold text-indigo-700';
+
+            const messageHtml = `
+                <div class="flex ${messageClass}">
+                    <div class="p-3 rounded-xl shadow max-w-xs md:max-w-md ${bubbleClass}">
+                        <p class="${nameClass} mb-1">${name}</p>
+                        <p>${text.replace(/\n/g, '<br>')}</p>
+                    </div>
+                </div>
+            `;
+            chatHistoryEl.insertAdjacentHTML('beforeend', messageHtml);
+            chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+        }
+
+        /** Shows feedback in the dedicated area. */
+        function showFeedback(feedbackText) {
+            feedbackDisplay.innerHTML = `<p class="font-bold">Koreksi & Umpan Balik:</p><p>${feedbackText.replace(/\n/g, '<br>')}</p>`;
+            feedbackDisplay.classList.remove('hidden');
+            chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+        }
+
+        /** Hides feedback. */
+        function hideFeedback() {
+            feedbackDisplay.classList.add('hidden');
+        }
+
+        /** Main function to handle conversation turns or start new one. */
+        async function startConversation() {
+            const userInput = userInputEl.value.trim();
+            if (!userInput) return;
+
+            userInputEl.value = '';
+            hideFeedback();
+            startButton.disabled = true;
+            playButton.disabled = true;
+            loadingIndicator.classList.remove('hidden');
+            
+            if (!conversationStarted) {
+                // First step: User provides topic
+                addMessage('user', userInput);
+                conversationStarted = true;
+                startButton.innerHTML = `<i class="ph ph-mic-fill mr-2"></i> Kirim Respons`;
+                userInputEl.placeholder = 'Ketik respons Anda dalam Bahasa Inggris...';
+                await getAIFirstResponse(userInput);
+            } else {
+                // Subsequent steps: User provides response and gets correction/next turn
+                addMessage('user', userInput); // User's simulated speech input
+                await getAINextTurn(userInput);
+            }
+
+            loadingIndicator.classList.add('hidden');
+            startButton.disabled = false;
+        }
+
+        /** Handles the first turn of the AI, generating the script and TTS audio. */
+        async function getAIFirstResponse(topic) {
+            const systemPrompt = `Anda adalah tutor bahasa Inggris yang ramah dan suportif. Tugas Anda adalah:
+1. Mengembangkan skenario percakapan singkat berdasarkan topik yang diberikan oleh pengguna.
+2. Respons Anda harus selalu dalam bahasa Inggris.
+3. Selalu tambahkan baris 'Koreksi: Tidak ada' di bagian akhir respons Anda untuk putaran pertama ini.`;
+            
+            const userQuery = `Topik: ${topic}. Tolong mulai percakapan.`;
+
+            // 1. Get Text Response
+            let aiText = await fetchGeminiText(userQuery, systemPrompt, 3);
+            if (!aiText) return;
+
+            // 2. Process text: separate correction line
+            let [response, correction] = extractCorrection(aiText);
+            
+            addMessage('ai', response);
+
+            // 3. Get TTS Audio
+            await fetchGeminiTTS(response, 3);
+            if (currentAudioData) {
+                playButton.disabled = false;
+                playAIAudio(currentAudioData);
+            }
+        }
+
+        /** Handles subsequent turns of the AI, providing correction and the next turn. */
+        async function getAINextTurn(userResponse) {
+            chatHistory.push({ role: 'user', parts: [{ text: userResponse }] });
+
+            const systemPrompt = `Anda adalah tutor bahasa Inggris yang ramah dan suportif. Tugas Anda adalah:
+1. Memeriksa tata bahasa, ejaan, dan kealamian respons pengguna terbaru.
+2. Jika ada kesalahan, berikan koreksi dan penjelasan singkat, tetapi pastikan koreksinya lembut dan mendorong.
+3. Respons Anda harus selalu dalam Bahasa Inggris, dan harus melanjutkan percakapan.
+4. **FORMAT KELUARAN:** Respons Anda HARUS berformat: [Respons Percakapan dalam Bahasa Inggris]\\n\\nKoreksi: [Koreksi & Umpan Balik dalam Bahasa Indonesia, atau 'Tidak ada' jika sempurna].
+5. Pertahankan nada percakapan yang berkelanjutan dan alami.`;
+
+            const userQuery = `Respons pengguna: "${userResponse}". Berikan koreksi dan lanjutkan percakapan.`;
+
+            // 1. Get Text Response
+            let aiText = await fetchGeminiText(userQuery, systemPrompt, 3);
+            if (!aiText) return;
+
+            // 2. Process text: separate correction line
+            let [response, correction] = extractCorrection(aiText);
+            
+            // 3. Display AI's conversation turn
+            addMessage('ai', response);
+            
+            // 4. Display Correction/Feedback
+            if (correction) {
+                showFeedback(correction);
+            }
+
+            // 5. Get TTS Audio for the conversation turn
+            await fetchGeminiTTS(response, 3);
+            if (currentAudioData) {
+                playButton.disabled = false;
+                playAIAudio(currentAudioData);
+            }
+        }
+
+        /** Utility to extract the correction line from the AI's response */
+        function extractCorrection(aiResponse) {
+            const lines = aiResponse.split('\n').filter(line => line.trim() !== '');
+            let correction = null;
+            let responseLines = [];
+
+            for (const line of lines) {
+                if (line.startsWith('Koreksi:')) {
+                    correction = line.substring('Koreksi:'.length).trim();
+                } else {
+                    responseLines.push(line);
+                }
+            }
+            
+            // The response is everything before the "Koreksi:" tag
+            const response = responseLines.join('\n').trim();
+
+            // Store the full AI response in history (for contextual follow-up)
+            chatHistory.push({ role: 'model', parts: [{ text: aiResponse }] });
+
+            return [response, correction];
+        }
+
+        /** Generic retry wrapper for fetch calls */
+        async function fetchWithRetry(url, options, maxRetries = 3) {
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (response.ok) {
+                        return response;
+                    }
+                    if (response.status === 429 && i < maxRetries - 1) {
+                        // Rate limit, wait and retry
+                        const delay = Math.pow(2, i) * 1000;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        continue;
+                    }
+                    throw new Error(`API call failed with status: ${response.status}`);
+                } catch (error) {
+                    if (i < maxRetries - 1) {
+                        const delay = Math.pow(2, i) * 1000;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        continue;
+                    }
+                    throw error;
+                }
+            }
+            throw new Error("API call failed after maximum retries.");
+        }
+
+        /** Fetches text content from the Gemini API. */
+        async function fetchGeminiText(userQuery, systemPrompt, maxRetries) {
+            try {
+                const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${GENERATIVE_MODEL}:generateContent?key=${API_KEY}`;
+                
+                const payload = {
+                    contents: [...chatHistory, { role: 'user', parts: [{ text: userQuery }] }],
+                    systemInstruction: { parts: [{ text: systemPrompt }] },
+                };
+
+                const response = await fetchWithRetry(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                }, maxRetries);
+
+                const result = await response.json();
+                const text = result.candidates?.[0]?.content?.parts?.[0]?.text;
+                
+                if (!text) {
+                    addMessage('system', 'Maaf, saya tidak bisa menghasilkan respons. Coba lagi.');
+                    return null;
+                }
+                
+                return text;
+
+            } catch (error) {
+                addMessage('system', 'Terjadi kesalahan jaringan saat mengambil teks.');
+                return null;
+            }
+        }
+        
+        /** Fetches TTS audio data from the Gemini API. */
+        async function fetchGeminiTTS(textToSpeak, maxRetries) {
+            currentAudioData = null; // Clear previous audio
+            try {
+                const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${TTS_MODEL}:generateContent?key=${API_KEY}`;
+                
+                // Note: TTS voice 'Kore' is selected for a clear, firm tone.
+                const payload = {
+                    contents: [{ parts: [{ text: textToSpeak }] }],
+                    generationConfig: {
+                        responseModalities: ["AUDIO"],
+                        speechConfig: {
+                            voiceConfig: {
+                                prebuiltVoiceConfig: { voiceName: "Kore" }
+                            }
+                        }
+                    },
+                };
+                
+                const response = await fetchWithRetry(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                }, maxRetries);
+
+                const result = await response.json();
+                const audioPart = result?.candidates?.[0]?.content?.parts?.find(p => p.inlineData && p.inlineData.mimeType.startsWith('audio/'));
+                
+                if (!audioPart) {
+                    return;
+                }
+
+                currentAudioData = audioPart.inlineData;
+                
+            } catch (error) {
+                addMessage('system', 'Terjadi kesalahan saat menghasilkan audio. Percakapan dilanjutkan tanpa suara.');
+            }
+        }
+
+        // Initialize event listener for Enter key
+        userInputEl.addEventListener('keypress', function(e) {
+            if (e.key === 'Enter') {
+                startConversation();
+            }
+        });
+
+    </script>
+</body>
+</html>
